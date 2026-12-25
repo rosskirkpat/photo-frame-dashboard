@@ -9,7 +9,13 @@ closer fingers as one touch.
 - **Android settings** opens the device's Settings app.
 - **Wi-Fi settings** opens Android's Wi-Fi list directly.
 - **Reload dashboard** reloads the current URL.
+- **Dark mode** switches the dashboard's own dark theme. It only shows on dashboards that offer one (below).
+- **Brightness** sets the screen's brightness while Home HQ is showing, from 10% up. It is saved, and needs no
+  permission or root. **Auto** hands it back to Android.
 - **Back to dashboard** dismisses the controls.
+
+To offer dark mode, a dashboard defines `window.HomeHQDarkMode(on)`: set and save dark mode when `on` is `true`
+or `false`, and always return whether it is on.
 
 ## Optional single-tap Menu button
 

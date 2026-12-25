@@ -32,7 +32,10 @@ final class ScreenPower {
   static final String EXTRA = "screenoff";
   private static final String PREF_OWES_AUTO = "owes_auto_brightness";
   private static final String PREF_BRIGHTNESS = "owes_brightness";
+  private static final String PREF_LEVEL = "brightness";
   private static final int SAFE_LEVEL = 60;
+  /** The slider stops here, so nobody can lose the menu on a black screen. */
+  static final int MIN_BRIGHTNESS = 10;
   private static final long HOLD_MS = 500;
 
   private final Activity activity;
@@ -54,6 +57,7 @@ final class ScreenPower {
     awake.setReferenceCounted(false);
     // A kiosk that died while dark left the panel black
     if (mode().equals("backlight") && (readLevel() == 0 || prefs.getBoolean(PREF_OWES_AUTO, false))) light();
+    else setWindowDim(false);
   }
 
   void applyFlag(Intent intent) {
@@ -70,6 +74,23 @@ final class ScreenPower {
 
   String mode() {
     return prefs.getString(EXTRA, "dim");
+  }
+
+  /** The brightness set in the menu, in percent, or 0 to leave it to Android. */
+  int brightness() {
+    return prefs.getInt(PREF_LEVEL, 0);
+  }
+
+  /** Only while Home HQ is in front: Android's own setting, and other apps, stay as they are. */
+  void setBrightness(int percent) {
+    if (percent == 0) prefs.edit().remove(PREF_LEVEL).apply();
+    else prefs.edit().putInt(PREF_LEVEL, Math.max(MIN_BRIGHTNESS, Math.min(100, percent))).apply();
+    if (!wanted) setWindowDim(false);
+  }
+
+  /** What Android would use, in percent. A guess while auto-brightness is on. */
+  int systemBrightness() {
+    return Settings.System.getInt(activity.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, SAFE_LEVEL) * 100 / 255;
   }
 
   boolean isOn() {
@@ -146,7 +167,8 @@ final class ScreenPower {
 
   private void setWindowDim(boolean dim) {
     WindowManager.LayoutParams window = activity.getWindow().getAttributes();
-    window.screenBrightness = dim ? 0f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+    window.screenBrightness = dim ? 0f
+        : brightness() > 0 ? brightness() / 100f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     activity.getWindow().setAttributes(window);
   }
 
@@ -223,7 +245,7 @@ final class ScreenPower {
     if (!dark && !auto && !(mode().equals("backlight") && readLevel() == 0)) return;
     dark = false;
     handler.removeCallbacks(hold);
-    int back = level > 0 ? level : SAFE_LEVEL;
+    int back = level > 0 ? level : brightness() > 0 ? brightness() * 255 / 100 : SAFE_LEVEL;
     root.execute(() -> {
       writeLevel(back);
       if (!auto) return;

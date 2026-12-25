@@ -43,6 +43,8 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.io.IOException;
 import java.io.InputStream;
@@ -193,7 +195,7 @@ public class MainActivity extends Activity {
       });
     }
 
-    /** {"kiosk":"1.3","rssi":-52,"screenOff":"backlight","screenOn":true} */
+    /** {"kiosk":"1.4","rssi":-52,"screenOff":"backlight","screenOn":true} */
     @JavascriptInterface
     public String info() {
       String version = "";
@@ -257,8 +259,10 @@ public class MainActivity extends Activity {
       handler.removeCallbacks(showControls);
       Log.i(TAG, "Opening kiosk controls");
       cancelPageTouches();
-      new AlertDialog.Builder(MainActivity.this)
+      AlertDialog.Builder menu = new AlertDialog.Builder(MainActivity.this);
+      AlertDialog controls = menu
           .setTitle("Home HQ")
+          .setView(displayControls(menu.getContext()))
           .setItems(new String[] {"Open launcher", "Android settings", "Wi-Fi settings", "Wireless ADB for 5 minutes", "Reload dashboard"},
               (dialog, which) -> {
                 if (which == 0) openLauncher();
@@ -267,9 +271,76 @@ public class MainActivity extends Activity {
                 else if (which == 3) openAdb();
                 else web.reload();
               })
-          .setNegativeButton("Back to dashboard", null).show();
+          .setNegativeButton("Back to dashboard", null).create();
+      // Android dims what is behind a dialog, which would hide the real brightness and colours
+      controls.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+      controls.show();
     }
   };
+
+  /** The menu's dark mode switch and brightness slider. They work without closing the menu. */
+  private View displayControls(Context context) {
+    LinearLayout box = new LinearLayout(context);
+    box.setOrientation(LinearLayout.VERTICAL);
+    box.setPadding(dp(24), dp(8), dp(24), dp(8));
+
+    // The dashboard keeps this setting. Without window.HomeHQDarkMode, or while it can't answer, there is no switch.
+    Switch dark = new Switch(context);
+    dark.setText("Dark mode");
+    dark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+    dark.setVisibility(View.GONE);
+    box.addView(dark, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+    if (onDashboard()) {
+      web.evaluateJavascript("window.HomeHQDarkMode ? window.HomeHQDarkMode() : null", answer -> {
+        if (!"true".equals(answer) && !"false".equals(answer)) return;
+        dark.setChecked("true".equals(answer));
+        dark.setOnCheckedChangeListener((button, on) -> {
+          if (onDashboard()) web.evaluateJavascript("window.HomeHQDarkMode && window.HomeHQDarkMode(" + on + ")", null);
+        });
+        dark.setVisibility(View.VISIBLE);
+      });
+    }
+
+    LinearLayout row = new LinearLayout(context);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    TextView label = new TextView(context);
+    label.setText("Brightness");
+    label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+    SeekBar slider = new SeekBar(context);
+    slider.setContentDescription("Brightness");
+    slider.setMax(100 - ScreenPower.MIN_BRIGHTNESS); // setMin needs Android 8
+    int now = screen.brightness() > 0 ? screen.brightness() : screen.systemBrightness();
+    slider.setProgress(now - ScreenPower.MIN_BRIGHTNESS);
+    Button auto = new Button(context);
+    auto.setText("Auto");
+    auto.setAllCaps(false);
+    auto.setContentDescription("Let Android set the brightness");
+    auto.setEnabled(screen.brightness() > 0);
+    slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+      @Override
+      public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+        if (!fromUser) return;
+        screen.setBrightness(progress + ScreenPower.MIN_BRIGHTNESS);
+        auto.setEnabled(true);
+      }
+
+      @Override
+      public void onStartTrackingTouch(SeekBar bar) {}
+
+      @Override
+      public void onStopTrackingTouch(SeekBar bar) {}
+    });
+    auto.setOnClickListener(v -> {
+      screen.setBrightness(0);
+      slider.setProgress(screen.systemBrightness() - ScreenPower.MIN_BRIGHTNESS);
+      auto.setEnabled(false);
+    });
+    row.addView(label);
+    row.addView(slider, new LinearLayout.LayoutParams(0, dp(48), 1));
+    row.addView(auto);
+    box.addView(row);
+    return box;
+  }
 
   @Override
   protected void onCreate(Bundle state) {
