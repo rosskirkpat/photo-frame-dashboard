@@ -5,7 +5,7 @@ fingers at least an inch (about 2.5 cm) apart: on PF1007L frames the `gslX680` t
 closer fingers as one touch.
 
 - **Open launcher** opens another installed Home app, such as Rootless Launcher.
-  If none is available, it opens Android Settings.
+  It prefers one you installed over the vendor's own. If none is available, it opens Android Settings.
 - **Android settings** opens the device's Settings app.
 - **Wi-Fi settings** opens Android's Wi-Fi list directly.
 - **Reload dashboard** reloads the current URL.
@@ -174,6 +174,40 @@ adb shell wm density 160      # undo: adb shell wm density reset
 ```
 
 Android's own menus get smaller too. The setting survives a reboot.
+
+## Screen off
+
+A dashboard can turn the screen off with `HomeHQKiosk.setScreenOff(true)`. Choose how once per frame:
+
+```sh
+adb shell am start -n com.wesbos.homehq/.MainActivity --es screenoff backlight   # or lock, dim
+```
+
+| Mode | What it does | Needs |
+|---|---|---|
+| `dim` (default) | Lowest window brightness. Many panels stay faintly lit | Nothing |
+| `backlight` | Backlight to 0 while the frame stays awake, so a tap still works | `su` available to apps |
+| `lock` | Sleeps like the power button, while the page keeps running | A touchscreen that can wake the frame, and `adb shell dpm set-active-admin com.wesbos.homehq/.ScreenAdmin` |
+
+The kiosk only answers the saved dashboard's own site. `HomeHQKiosk.info()` returns its version, Wi-Fi
+signal (dBm), screen-off mode and whether the screen is on, as JSON. When a touch or the power button wakes
+the screen, it calls `window.HomeHQScreenOn()`. To undo `lock`, turn off Home HQ in Settings → Security →
+Device administrators. The kiosk can't be uninstalled while that is on.
+
+## Wireless ADB for updates
+
+The two-finger menu can open ADB over Wi-Fi for 5 minutes, on frames that give apps `su`. First save the
+networks your computer uses. Without any it stays closed:
+
+```sh
+adb shell am start -n com.wesbos.homehq/.MainActivity --es adbfrom 192.168.1.0/24,10.0.0.0/24   # none removes them
+```
+
+ADB can control the whole frame, and some frames don't check which computer connects. So a web page can't
+open it, firewall rules limit it to those networks (IPv6 is blocked), and it stays closed if the rules can't be
+made. It closes by itself after 5 minutes, even if the kiosk is updated or stops, and after a restart.
+
+Screen off and wireless ADB are based on [sambartle's fork](https://github.com/sambartle/photo-frame-dashboard) (MIT).
 
 ## Frames without Home or Back buttons
 

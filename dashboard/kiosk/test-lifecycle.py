@@ -76,6 +76,10 @@ class WebView {
   void resumeTimers() { timersPaused=false; } void onResume() { paused=false; }
   void onPause() { paused=true; } void pauseTimers() { timersPaused=true; }
 }
+class ScreenPower {
+  boolean sleeping; int pauses, resumes;
+  boolean isSleeping() { return sleeping; } void pause() { pauses++; } void resume() { resumes++; }
+}
 class Handler {
   final List<Runnable> tasks=new ArrayList<>();
   void post(Runnable r) { tasks.add(r); } void postDelayed(Runnable r, long d) { tasks.add(r); }
@@ -113,7 +117,7 @@ public class MainActivity extends Activity {
   static final String TAG="test", PORTAL_PROBE="http://probe.invalid/";
   static final long RETRY_MS=5000, STALL_MS=15000, PORTAL_CHECK_MS=5000, PORTAL_GIVE_UP_MS=600000;
   static final int PROBE_ONLINE=0, PROBE_PORTAL=1;
-  final Handler handler=new Handler(); final WebView web=new WebView();
+  final Handler handler=new Handler(); final WebView web=new WebView(); final ScreenPower screen=new ScreenPower();
   final View offline=new View(this);
   final Label portalText=new Label(), offlineTitle=new Label(), offlineText=new Label();
   final Runnable portalCheck=this::checkPortal;
@@ -152,6 +156,9 @@ __MEMBERS__
     a.onPause();
     LifecycleHarness.check(a.handler.tasks.isEmpty() && a.web.paused && a.web.timersPaused,
         "covering dashboard pauses page and native recovery callbacks");
+    MainActivity asleep=new MainActivity(); asleep.onResume(); asleep.screen.sleeping=true; asleep.onPause();
+    LifecycleHarness.check(!asleep.web.paused && !asleep.web.timersPaused && asleep.screen.pauses==1,
+        "a dashboard that put the screen to sleep keeps its timers, to wake it");
     a.retry.run(); a.stall.run(); a.networkChange.onReceive(a, new Intent()); a.checkPortal();
     a.onProbe(PROBE_PORTAL);
     LifecycleHarness.check(a.loads==0 && a.opened==0 && a.handler.tasks.isEmpty() && !a.probing,

@@ -8,6 +8,8 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -17,6 +19,8 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -29,6 +33,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -43,6 +48,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -67,6 +74,7 @@ import java.util.Map;
  * - Or keep the vendor Home app and open the kiosk after boot (--ez boot false undoes it; Android 10+
  *   also needs: adb shell appops set com.wesbos.homehq SYSTEM_ALERT_WINDOW allow):
  *     adb shell am start -n com.wesbos.homehq/.MainActivity --ez boot true
+ * - Screen off and wireless ADB: see ScreenPower and WirelessAdb.
  * - Wi-Fi with a sign-in page (captive portal): when the dashboard can't load on Wi-Fi, the kiosk
  *   checks for one and shows it, so the terms can be accepted; then it returns to the dashboard.
  */
@@ -163,6 +171,85 @@ public class MainActivity extends Activity {
   // While the sign-in page is up, check every few seconds whether the frame is online yet.
   private final Runnable portalCheck = this::checkPortal;
 
+  private ScreenPower screen;
+
+  private final BroadcastReceiver screenOn = new BroadcastReceiver() {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+      screen.woke();
+      web.evaluateJavascript("window.HomeHQScreenOn && window.HomeHQScreenOn()", null);
+    }
+  };
+
+  /**
+   * What the dashboard can ask, as window.HomeHQKiosk. WebView offers it to every page, so it only
+   * answers the saved dashboard's own site, and only with things that are safe for a web page.
+   */
+  private final class Bridge {
+    @JavascriptInterface
+    public void setScreenOff(boolean off) {
+      handler.post(() -> {
+        if (onDashboard()) screen.set(off);
+      });
+    }
+
+    /** {"kiosk":"1.3","rssi":-52,"screenOff":"backlight","screenOn":true} */
+    @JavascriptInterface
+    public String info() {
+      String version = "";
+      try {
+        version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+      } catch (PackageManager.NameNotFoundException e) {
+        // This app is always installed
+      }
+      WifiInfo wifi = wifi();
+      int rssi = wifi == null ? 0 : wifi.getRssi();
+      return "{\"kiosk\":\"" + version + "\",\"rssi\":" + (rssi < 0 && rssi > -127 ? rssi : "null")
+          + ",\"screenOff\":\"" + screen.mode() + "\",\"screenOn\":" + screen.isOn() + "}";
+    }
+  }
+
+  private boolean onDashboard() {
+    Uri page = Uri.parse(String.valueOf(web.getUrl()));
+    Uri dashboard = Uri.parse(savedUrl());
+    return String.valueOf(page.getScheme()).equals(dashboard.getScheme())
+        && String.valueOf(page.getAuthority()).equals(dashboard.getAuthority());
+  }
+
+  private WifiInfo wifi() {
+    WifiManager manager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+    return manager == null ? null : manager.getConnectionInfo();
+  }
+
+  /** Opens wireless ADB from the menu, so it takes a person at the frame. */
+  private void openAdb() {
+    if (WirelessAdb.from(this) == null) {
+      new AlertDialog.Builder(this).setTitle("Wireless ADB")
+          .setMessage("First save the network your computer is on, over ADB:\n\nadb shell am start -n "
+              + "com.wesbos.homehq/.MainActivity --es adbfrom 192.168.1.0/24")
+          .setPositiveButton("OK", null).show();
+      return;
+    }
+    new Thread(() -> {
+      boolean ok = WirelessAdb.open(this);
+      Date end = new Date(System.currentTimeMillis() + WirelessAdb.WINDOW_SECONDS * 1000L);
+      handler.post(() -> {
+        if (!resumed) return;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Wireless ADB");
+        WifiInfo wifi = wifi();
+        int ip = wifi == null ? 0 : wifi.getIpAddress();
+        if (!ok) {
+          dialog.setMessage("It couldn't be opened safely, so it stays closed.").setPositiveButton("OK", null).show();
+          return;
+        }
+        dialog.setMessage("On your computer:\n\nadb connect " + (ip & 255) + "." + (ip >> 8 & 255) + "." + (ip >> 16 & 255)
+                + "." + (ip >> 24 & 255) + ":5555\n\nIt closes at " + DateFormat.getTimeInstance(DateFormat.SHORT).format(end) + ".")
+            .setPositiveButton("OK", null)
+            .setNegativeButton("Close it now", (d, which) -> new Thread(WirelessAdb::close).start()).show();
+      });
+    }, "wireless-adb").start();
+  }
+
   private final Runnable showControls = new Runnable() {
     @Override
     public void run() {
@@ -172,11 +259,12 @@ public class MainActivity extends Activity {
       cancelPageTouches();
       new AlertDialog.Builder(MainActivity.this)
           .setTitle("Home HQ")
-          .setItems(new String[] {"Open launcher", "Android settings", "Wi-Fi settings", "Reload dashboard"},
+          .setItems(new String[] {"Open launcher", "Android settings", "Wi-Fi settings", "Wireless ADB for 5 minutes", "Reload dashboard"},
               (dialog, which) -> {
                 if (which == 0) openLauncher();
                 else if (which == 1) startActivity(new Intent(Settings.ACTION_SETTINGS));
                 else if (which == 2) openWifiSettings();
+                else if (which == 3) openAdb();
                 else web.reload();
               })
           .setNegativeButton("Back to dashboard", null).show();
@@ -192,7 +280,11 @@ public class MainActivity extends Activity {
     applyBootFlag(getIntent());
     keepNavigationEnabled();
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        | WindowManager.LayoutParams.FLAG_FULLSCREEN
+        | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD); // after ScreenPower's sleep
+    screen = new ScreenPower(this);
+    screen.applyFlag(getIntent());
+    WirelessAdb.applyFlag(this, getIntent());
 
     web = new WebView(this);
     WebSettings s = web.getSettings();
@@ -200,6 +292,7 @@ public class MainActivity extends Activity {
     s.setDomStorageEnabled(true);
     s.setUseWideViewPort(true);
     s.setMediaPlaybackRequiresUserGesture(false);
+    web.addJavascriptInterface(new Bridge(), "HomeHQKiosk");
     // Keep navigation inside the kiosk. When the kiosk starts at boot before Wi-Fi is up, the
     // first load fails and would stay on the error page, so retry failed main-frame loads.
     // The offline screen covers WebView's error page until a load succeeds.
@@ -213,6 +306,7 @@ public class MainActivity extends Activity {
       public void onPageStarted(WebView view, String url, Bitmap icon) {
         pageFailed = false;
         mainUrl = url;
+        screen.set(false); // a new page starts lit
       }
 
       @Override
@@ -331,6 +425,7 @@ public class MainActivity extends Activity {
     IntentFilter connectivity = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
     connectivity.addAction(Intent.ACTION_TIME_CHANGED); // network time arrived after a power cut
     registerReceiver(networkChange, connectivity);
+    registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
   }
 
   @Override
@@ -339,6 +434,7 @@ public class MainActivity extends Activity {
     resumed = true;
     web.resumeTimers();
     web.onResume();
+    screen.resume();
     NavigationService.setDashboardVisible(true);
     if (portalMode) {
       handler.removeCallbacks(portalCheck);
@@ -355,9 +451,12 @@ public class MainActivity extends Activity {
   protected void onPause() {
     resumed = false;
     cancelExit();
-    // pauseTimers affects every WebView in this app process. Native retries need pausing too.
-    web.onPause();
-    web.pauseTimers();
+    screen.pause();
+    if (!screen.isSleeping()) {
+      // pauseTimers affects every WebView in this app process. Native retries need pausing too.
+      web.onPause();
+      web.pauseTimers();
+    }
     handler.removeCallbacks(retry);
     handler.removeCallbacks(stall);
     handler.removeCallbacks(portalCheck);
@@ -374,6 +473,8 @@ public class MainActivity extends Activity {
     applyBootFlag(intent);
     applyMenuButtonFlag(intent);
     applyBootanimFlag(intent);
+    screen.applyFlag(intent);
+    WirelessAdb.applyFlag(this, intent);
     String url = urlFrom(intent);
     if (url != null) {
       closePortal();
@@ -795,18 +896,25 @@ public class MainActivity extends Activity {
 
   private void openLauncher() {
     Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+    ActivityInfo launcher = null;
     for (ResolveInfo info : getPackageManager().queryIntentActivities(home, 0)) {
       String pkg = info.activityInfo.packageName;
       if (pkg.equals(getPackageName()) || pkg.equals("com.android.settings")) continue;
-      startActivity(new Intent(home).setComponent(new ComponentName(pkg, info.activityInfo.name)));
-      return;
+      // Prefer a launcher the owner installed: the vendor's Home app can be a setup wizard.
+      boolean vendor = (info.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+      if (launcher == null || !vendor) launcher = info.activityInfo;
+      if (!vendor) break;
     }
-    startActivity(new Intent(Settings.ACTION_SETTINGS));
+    startActivity(launcher == null
+        ? new Intent(Settings.ACTION_SETTINGS)
+        : new Intent(home).setComponent(new ComponentName(launcher.packageName, launcher.name)));
   }
 
   @Override
   protected void onDestroy() {
     unregisterReceiver(networkChange);
+    unregisterReceiver(screenOn);
+    screen.close();
     handler.removeCallbacksAndMessages(null);
     if (web != null) web.destroy();
     super.onDestroy();
